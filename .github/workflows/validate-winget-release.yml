@@ -1,0 +1,54 @@
+name: Validate WinGet release alias
+
+on:
+  push:
+    branches: [validate/cutoff-platform-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  alias:
+    name: Published 2.3.0 through the WinGet alias
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Install from the WinGet source
+        run: |
+          winget --version
+          winget install --id Nethermind.Nethermind --version 2.3.0 --exact --source winget `
+            --accept-source-agreements --accept-package-agreements --disable-interactivity
+          $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\nethermind.exe'
+          Get-Item $link | Format-List FullName, LinkType, Target
+
+      - name: Run through the alias and directly
+        run: |
+          $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\nethermind.exe'
+          $target = (Get-Item $link).Target
+          New-Item -ItemType Directory logs | Out-Null
+          foreach ($case in @(@{ Name = 'alias'; Exe = $link }, @{ Name = 'direct'; Exe = $target })) {
+            $data = Join-Path $env:RUNNER_TEMP "data-$($case.Name)"
+            $p = Start-Process -FilePath $case.Exe -PassThru -NoNewWindow `
+              -RedirectStandardOutput "logs/$($case.Name).log" -RedirectStandardError "logs/$($case.Name).err" `
+              -ArgumentList '-c', 'spaceneth_persistent', '-dd', $data, '--Merge.Enabled', 'false', '--JsonRpc.Enabled', 'false', `
+              '--Network.P2PPort', '30399', '--Network.DiscoveryPort', '30399'
+            Start-Sleep -Seconds 40
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep -Seconds 2
+            "== $($case.Name): $($case.Exe)"
+            "lines: $((Get-Content "logs/$($case.Name).log").Count)"
+            Select-String -Path "logs/$($case.Name).log" -Pattern 'Failed to load logging configuration', 'Initialization Completed' |
+              ForEach-Object { $_.Line }
+            "data dir entries: $((Get-ChildItem $data -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', ')"
+          }
+          "Links dir: $((Get-ChildItem (Split-Path $link) | Select-Object -ExpandProperty Name) -join ', ')"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: winget-release-alias
+          path: logs
